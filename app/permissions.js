@@ -7,7 +7,7 @@ export const ROLES = {
   admin: { label: "System administrator", short: "Admin", desc: "Full control, including the team and settings." },
   manager: { label: "FM manager", short: "FM manager", desc: "Runs the site: operations, assets, suppliers, compliance and finance." },
   coordinator: { label: "Facilities coordinator", short: "Coordinator", desc: "Jobs (accepts new ones and checks finished work), contractors, schedules, visitors and safety records. Can't change budgets, POs or invoices." },
-  engineer: { label: "Engineer", short: "Engineer", desc: "Logs visits, works on jobs, readings, checks and incidents. Sees no prices — the office adds them, accepts new jobs and checks finished ones. Can't add or delete assets, or change budgets, suppliers or settings." },
+  engineer: { label: "Engineer", short: "Engineer", desc: "Logs visits, works on the jobs assigned to him, readings, checks and incidents. Sees no prices — the office adds them, accepts new jobs and checks finished ones. Can't add or delete assets, or change budgets, suppliers or settings." },
   finance: { label: "Finance", short: "Finance", desc: "Budgets, purchase orders and invoices (including saying a job needs none), and approves quotes over the limit." },
   director: { label: "Senior management", short: "Director", desc: "Dashboards and reports across sites. Read-only." },
   viewer: { label: "Viewer", short: "Viewer", desc: "Can look at everything, can't change anything." },
@@ -127,7 +127,21 @@ export const OFFICE_JOB_FIELDS = ["triagedAt", "triagedBy", "checkedAt", "checke
 export const INVOICE_JOB_FIELDS = ["invoiceNeeded"];
 export const OFFICE_JOB_REFUSAL = "Only the office (coordinators and up) can accept jobs or sign off their quality check.";
 export const INVOICE_JOB_REFUSAL = "Only finance or an FM manager can say a job needs no invoice.";
-export function lifecycleRefusal(role, oldList, newList) {
+// Engineers and jobs the office hasn't accepted yet (the owner's decision, 2 Dec 2026): an engineer can start one
+// straight away if it's a type the office allows (settings.engineerStartTypes) or he marks it as a small job — under
+// the small-job limit the office sets (settings.smallJobLimit). Otherwise it waits for the office. The database
+// checks the same (ppm_private.list_problem).
+export const START_REFUSAL = "Only the office can move this job on: it hasn't been accepted yet. An engineer can start it straight away only if it's a type the office allows, or a small job.";
+export const startRuleOf = (settings) => ({ types: Array.isArray(settings?.engineerStartTypes) ? settings.engineerStartTypes : [], smallLimit: typeof settings?.smallJobLimit === "number" ? settings.smallJobLimit : 0 });
+export function engineerMayStart(w, rule) {
+  const r = rule || { types: [], smallLimit: 0 };
+  if (w?.category && (r.types || []).includes(w.category)) return "type";
+  if (w?.smallJob === true && Number(r.smallLimit) > 0) return "small";
+  return "";
+}
+const GO_STATUSES = ["in_progress", "completed"];
+export const notYetAccepted = (w) => !!w && !filled(w.triagedAt) && (w.status || "requested") === "requested";
+export function lifecycleRefusal(role, oldList, newList, rule = null) {
   const r = normaliseRole(role);
   const office = COORD.includes(r); const money = MONEY.includes(r);
   if (office && money) return "";
@@ -139,6 +153,31 @@ export function lifecycleRefusal(role, oldList, newList) {
     const changed = (f) => (o ? JSON.stringify(w[f]) !== JSON.stringify(o[f]) : filled(w[f]));
     if (!office && OFFICE_JOB_FIELDS.some(changed)) return OFFICE_JOB_REFUSAL;
     if (!money && INVOICE_JOB_FIELDS.some(changed)) return INVOICE_JOB_REFUSAL;
+    if (r === "engineer" && !filled(w.triagedAt) && (!o || notYetAccepted(o)) && (w.status || "requested") !== ((o && o.status) || "requested")
+        && !(GO_STATUSES.includes(w.status) && engineerMayStart(w, rule))) return START_REFUSAL;
+  }
+  return "";
+}
+
+// Profiles (round 31.3): engineers see the jobs assigned to their name, so they can't take another person's name or
+// login. The database checks the same (ppm_private.list_problem).
+export function profileRefusal(role, oldList, newList, { userId = "", email = "" } = {}) {
+  if (normaliseRole(role) !== "engineer") return "";
+  const a = Array.isArray(oldList) ? oldList : []; const b = Array.isArray(newList) ? newList : [];
+  const old = new Map(a.filter((x) => x && x.id != null).map((x) => [String(x.id), x]));
+  const nb = new Set(b.filter((x) => x && x.id != null).map((x) => String(x.id)));
+  if (a.some((o) => o && o.loginId && !nb.has(String(o.id)))) return "Your role (Engineer) can't remove a profile someone signs in with.";
+  const norm = (x) => String(x || "").trim().toLowerCase();
+  for (const n of b) {
+    if (!n || typeof n !== "object") continue;
+    const o = old.get(String(n.id));
+    if (o && JSON.stringify(o) === JSON.stringify(n)) continue;
+    if (n.loginId && n.loginId !== userId && (!o || o.loginId !== n.loginId)) return "Your role (Engineer) can't link a profile to someone else's login.";
+    if (o && o.loginId && n.loginId !== o.loginId) return "Your role (Engineer) can't change which login a profile belongs to.";
+    if ((n.loginEmail || "") !== ((o && o.loginEmail) || "") && n.loginEmail && norm(n.loginEmail) !== norm(email)) return "Your role (Engineer) can't give a profile someone else's email.";
+    if (o && o.loginId && n.name !== o.name) return "Your role (Engineer) can't rename a profile someone signs in with. Jobs are assigned by name, so ask the office.";
+    if (n.loginId && n.loginId === userId && (!o || !o.loginId) && b.some((y) => y && y.loginId === userId && String(y.id) !== String(n.id))) return "You already have a profile.";
+    if ((!o || n.name !== o.name) && b.some((y) => y && typeof y === "object" && String(y.id) !== String(n.id) && norm(y.name) === norm(n.name))) return `Someone in the team is already called ${n.name}.`;
   }
   return "";
 }
@@ -174,8 +213,10 @@ export function moneyRefusal(role, key, oldList, newList) {
 export const SETTINGS_MONEY = ["approvalThreshold", "poApprovalLimit", "budgetSettings", "costCodes", "planHorizon"];
 export const SETTINGS_DAY = ["handover", "expectedVisitors"];
 export const SETTINGS_ANY = ["lastBackupAt"];
+export const SETTINGS_MANAGERS = ["engineerStartTypes", "smallJobLimit"];   // which jobs engineers may start before the office accepts them
 export function settingsFieldRoles(field) {
   if (SETTINGS_ANY.includes(field)) return DOERS;
+  if (SETTINGS_MANAGERS.includes(field)) return FULL;
   if (SETTINGS_MONEY.includes(field)) return MONEY;
   if (SETTINGS_DAY.includes(field)) return OPS;
   return COORD;
@@ -199,6 +240,12 @@ export function canWriteSettings(role, fields) {
 export function writeRefusal(role, key, oldStr, newStr, ctx = {}) {
   const r = normaliseRole(role);
   if (!canWrite(r, key)) return `Your role (${ROLES[r].label}) can't change ${KEY_LABELS[key] || "this"}.`;
+  if (key === "org:users") {
+    let a = [], b = [];
+    try { a = oldStr ? JSON.parse(oldStr) : []; } catch (e) { a = []; }
+    try { b = newStr ? JSON.parse(newStr) : []; } catch (e) { b = []; }
+    return profileRefusal(r, a, b, { userId: ctx.userId, email: ctx.email });
+  }
   if (key === "org:devices" || key === "org:works" || MONEY_FIELDS[key]) {
     let a = [], b = [];
     try { a = oldStr ? JSON.parse(oldStr) : []; } catch (e) { a = []; }
@@ -206,7 +253,7 @@ export function writeRefusal(role, key, oldStr, newStr, ctx = {}) {
     if (key === "org:devices") return assetRefusal(r, a, b);
     const money = moneyRefusal(r, key, a, b);
     if (money) return money;
-    if (key === "org:works") return lifecycleRefusal(r, a, b) || worksRefusal(a, b, { approver: isApprover(r, ctx.canApprove), limit: ctx.limit });
+    if (key === "org:works") return lifecycleRefusal(r, a, b, ctx.startRule) || worksRefusal(a, b, { approver: isApprover(r, ctx.canApprove), limit: ctx.limit });
     return "";
   }
   if (key === "org:settings") {
@@ -217,6 +264,8 @@ export function writeRefusal(role, key, oldStr, newStr, ctx = {}) {
       if (!(b.approvalThreshold === undefined || b.approvalThreshold === null || b.approvalThreshold === "" || (typeof b.approvalThreshold === "number" && Math.round(b.approvalThreshold * 100) / 100 === b.approvalThreshold))) return "The approval limit must be a number.";
       if (!isApprover(r, ctx.canApprove)) return "Only someone with quote approval permission can change the approval limit.";
     }
+    if (JSON.stringify(a.smallJobLimit) !== JSON.stringify(b.smallJobLimit) && !(b.smallJobLimit === undefined || b.smallJobLimit === null || b.smallJobLimit === "" || (typeof b.smallJobLimit === "number" && b.smallJobLimit >= 0 && Math.round(b.smallJobLimit * 100) / 100 === b.smallJobLimit))) return "The small-job limit must be an amount in pounds and pence.";
+    if (JSON.stringify(a.engineerStartTypes) !== JSON.stringify(b.engineerStartTypes) && b.engineerStartTypes !== undefined && !(Array.isArray(b.engineerStartTypes) && b.engineerStartTypes.every((t) => typeof t === "string"))) return "The job types engineers may start must be a list of types.";
     const bad = changedFields(a, b).filter((f) => !settingsFieldRoles(f).includes(r));
     if (bad.length) return `Your role (${ROLES[r].label}) can't change ${bad.map((f) => SETTINGS_LABELS[f] || f).join(", ")}.`;
   }
@@ -230,12 +279,13 @@ export const SETTINGS_LABELS = {
   jobTemplates: "job templates", customFields: "custom fields", categories: "categories", branding: "report branding", logDefs: "check definitions",
   auditTemplates: "audit templates", requiredCourses: "required training", blackouts: "blackout dates", carParkSpaces: "car park spaces",
   recyclingTarget: "the recycling target", nextDrill: "the next fire drill", handover: "handover notes", expectedVisitors: "expected visitors",
+  engineerStartTypes: "the job types engineers may start", smallJobLimit: "the small-job limit",
 };
 // Lists where this role may only change some fields or records — background jobs (moving photos) leave them alone.
 export function hasFieldRules(role, key) {
   const r = normaliseRole(role);
   if (key === "org:settings") return !FULL.includes(r);
-  if (key === "org:devices") return r === "engineer";
+  if (key === "org:devices" || key === "org:users") return r === "engineer";
   if (MONEY_FIELDS[key]) return !seesMoney(r);
   return false;
 }

@@ -1,11 +1,12 @@
 // A job's life on screen (Phase 2): the strip of stages, the next step with its buttons, and the timeline.
 import { useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronUp, CircleDot, Hand, MessageSquare, Play, RotateCcw, Send } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronUp, CircleDot, MessageSquare, Play, RotateCcw, Send } from "lucide-react";
 import { Select, TextInput } from "../../components/ui.jsx";
 import { WORK_PRIORITIES } from "../../lib/constants.js";
 import { ACTIVE_CAN_APPROVE, ACTIVE_CAN_EDIT, ACTIVE_HIDE_MONEY, ACTIVE_ROLE, ACTIVE_USERS, siteInfoText } from "../../lib/globals.js";
 import { maskMoney } from "../../lib/utils.js";
 import { INVOICE_ROLES, WAITING, isOffice, jobTimeline } from "./lifecycle.js";
+import { engineerMayStart } from "../../app/permissions.js";
 
 const COLOR = { done: "var(--ok)", current: "var(--accent)", skipped: "transparent", todo: "var(--card-hi)", none: "var(--card-hi)" };
 const ICON = { done: "✓", skipped: "↷", todo: "○", none: "–" };
@@ -49,7 +50,7 @@ export function LifecycleStrip({ info }) {
 }
 
 // What happens next, and the button for it — or who does it, when this person can't.
-export function JobNext({ work, info, jobName = "", device = null, suppliers = [], me = "", locationName = "", invoiced = false, needsApproval = false, onUpdate, onRaisePO, onInvoice }) {
+export function JobNext({ work, info, jobName = "", device = null, suppliers = [], me = "", locationName = "", invoiced = false, needsApproval = false, startRule = null, onUpdate, onRaisePO, onInvoice }) {
   const role = ACTIVE_ROLE; const office = isOffice(role); const canEdit = ACTIVE_CAN_EDIT; const HM = ACTIVE_HIDE_MONEY;
   const [priority, setPriority] = useState(work.priority || "medium");
   const [needQuote, setNeedQuote] = useState(work.quoteNeeded === false ? "no" : work.quoteNeeded === true || work.supplierId ? "yes" : work.assignee ? "no" : "yes");
@@ -72,7 +73,15 @@ export function JobNext({ work, info, jobName = "", device = null, suppliers = [
       A("q", <Select aria-label="Quote" value={needQuote} onChange={(e) => setNeedQuote(e.target.value)} style={{ width: "auto", padding: "7px 8px", fontSize: 12.5 }}><option value="yes">Needs a quote</option><option value="no">No quote needed (in-house or fixed price)</option></Select>);
       A("acc", <button type="button" style={btn(true)} onClick={() => onUpdate({ triagedAt: new Date().toISOString(), triagedBy: me || "Unknown", priority, quoteNeeded: needQuote === "yes", ...(needQuote === "no" && work.status === "requested" ? { status: "approved" } : {}) })}><CheckCircle2 size={14} /> Accept job</button>);
       A("rej", <button type="button" style={btn(false, "danger")} onClick={() => { const why = window.prompt("Why is this job rejected?", ""); if (why !== null) onUpdate({ status: "rejected", comments: note(`Rejected at triage${why ? `: ${why}` : ""}`) }); }}>Reject</button>);
-    } else text = "Waiting for the office to accept it and set its priority.";
+    } else {
+      // an engineer can start a small job, or a type the office allows, before the office accepts it (2 Dec 2026)
+      const why = role === "engineer" && canEdit && me && work.assignee === me && !info.onHold ? engineerMayStart(work, startRule) : "";
+      if (why) {
+        text = why === "small" ? "The office hasn't accepted it yet, but it's marked as a small job, so you can start it now. The office checks it when it's finished."
+          : `The office hasn't accepted it yet, but ${work.category} jobs can start straight away. The office checks it when it's finished.`;
+        A("st", <button type="button" style={btn(true)} onClick={() => onUpdate({ status: "in_progress" })}><Play size={14} /> Start work</button>);
+      } else text = "Waiting for the office to accept it and set its priority.";
+    }
   } else if (cur === "quoteReq") {
     if (office && canEdit) {
       text = sup ? `Ask ${sup.name} for a quote, or mark it as not needed.` : "Choose the supplier below, then ask them for a quote — or mark the quote as not needed.";
@@ -137,7 +146,6 @@ export function JobNext({ work, info, jobName = "", device = null, suppliers = [
     if (work.status !== "in_progress") A("s2", <button type="button" style={btn(false)} onClick={() => onUpdate({ status: "in_progress" })}><Play size={14} /> Start work</button>);
     A("c2", <button type="button" style={btn(false)} onClick={() => onUpdate({ status: "completed" })}>Mark completed</button>);
   }
-  if (open && canEdit && me && !work.assignee && !office && role !== "finance") A("take", <button type="button" style={btn(cur === "assigned")} onClick={() => onUpdate({ assignee: me })}><Hand size={14} /> Take this job</button>);
   const quoted = Number(work.quoteAmount) > 0;
   if (!HM && onRaisePO && canEdit && !work.poNumber && quoted && !needsApproval && open && ["scheduled", "assigned", "inProgress", "completed"].includes(cur)) A("po", <button type="button" style={btn(false)} onClick={onRaisePO}>Raise a PO (optional)</button>);
   if (!text && !actions.length) return null;

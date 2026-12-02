@@ -1,6 +1,6 @@
 -- =====================================================================
 --  PPM Service Book — Supabase database setup (secure, multi-company)
---  Round 31.2 (Phase 2). Paste this whole file into Supabase → SQL Editor → Run.
+--  Round 31.3 (Phase 2). Paste this whole file into Supabase → SQL Editor → Run.
 --  Safe to run again (it updates what's already there).
 --
 --  What it does
@@ -747,6 +747,7 @@ language sql immutable set search_path = public, pg_temp as $$
     when f in ('lastBackupAt') then array['owner', 'admin', 'manager', 'coordinator', 'engineer', 'finance']
     when f in ('approvalThreshold', 'poApprovalLimit', 'budgetSettings', 'costCodes', 'planHorizon') then array['owner', 'admin', 'manager', 'finance']
     when f in ('handover', 'expectedVisitors') then array['owner', 'admin', 'manager', 'coordinator', 'engineer']
+    when f in ('engineerStartTypes', 'smallJobLimit') then array['owner', 'admin', 'manager']
     else array['owner', 'admin', 'manager', 'coordinator'] end
 $$;
 create or replace function public.ppm_settings_check() returns trigger
@@ -759,6 +760,15 @@ begin
   v_new := ppm_private.j(new.value);
   if v_old is null or jsonb_typeof(v_old) <> 'object' then v_old := '{}'::jsonb; end if;
   if v_new is null or jsonb_typeof(v_new) <> 'object' then raise exception 'Settings must be a set of named values.' using errcode = '42501'; end if;
+  -- the engineers' start rule (round 31.3): a list of job types, and a small-job limit in pounds and pence
+  if (v_old -> 'engineerStartTypes') is distinct from (v_new -> 'engineerStartTypes') and v_new ? 'engineerStartTypes'
+     and (jsonb_typeof(v_new -> 'engineerStartTypes') <> 'array'
+          or exists (select 1 from jsonb_array_elements(v_new -> 'engineerStartTypes') t where jsonb_typeof(t) <> 'string')) then
+    raise exception 'The job types engineers may start must be a list of types.' using errcode = '42501'; end if;
+  if (v_old -> 'smallJobLimit') is distinct from (v_new -> 'smallJobLimit')
+     and ((coalesce(jsonb_typeof(v_new -> 'smallJobLimit'), 'null') not in ('number', 'null') and coalesce(v_new ->> 'smallJobLimit', '') <> '')
+          or (jsonb_typeof(v_new -> 'smallJobLimit') = 'number' and ((v_new -> 'smallJobLimit')::numeric < 0 or (v_new -> 'smallJobLimit')::numeric <> round((v_new -> 'smallJobLimit')::numeric, 2)))) then
+    raise exception 'The small-job limit must be an amount in pounds and pence.' using errcode = '42501'; end if;
   -- the quote approval limit: a plain number, changed only by someone with quote approval permission (any role)
   if (v_old -> 'approvalThreshold') is distinct from (v_new -> 'approvalThreshold') then
     if (coalesce(jsonb_typeof(v_new -> 'approvalThreshold'), 'null') not in ('number', 'null') and coalesce(v_new ->> 'approvalThreshold', '') <> '')
@@ -795,17 +805,53 @@ drop trigger if exists kv_store_freeze on public.kv_store;
 --   money (jobs, visits, spares): engineers add and change no prices or costs — the office does (round 30.4)
 --   the job lifecycle (round 31): only the office accepts jobs (triage) and signs off their quality check; only
 --   finance and FM managers and up say a job needs no invoice
+--   engineers (round 31.3): a job the office hasn't accepted yet can only be started by an engineer if it's a type the
+--   office allows or he marked it as a small job; profiles: engineers see the jobs assigned to their name, so they can't
+--   take another person's name or login
 create or replace function ppm_private.list_problem(p_org uuid, p_role text, p_key text, p_old jsonb, p_new jsonb) returns text
 language plpgsql stable security definer set search_path = public, pg_temp as $$
 declare v_role text; v_old jsonb; v_new jsonb; v_bad text; v_limit numeric; v_approver boolean; v_msg text; v_mf text[];
+  v_set jsonb; v_n jsonb; v_o jsonb; v_me text; v_email text;
   v_fields text[] := array['lastServiceDate', 'nextServiceDate', 'rescheduleLog', 'abortLog', 'usageReadings', 'statusOverride',
                            'changeLog', 'downtime', 'notesLog', 'booking', 'chaseLog'];
 begin
-  if p_key not in ('org:devices', 'org:works', 'org:services', 'org:spares') then return null; end if;
+  if p_key not in ('org:devices', 'org:works', 'org:services', 'org:spares', 'org:users') then return null; end if;
   v_role := p_role;
   if v_role is null then return null; end if;   -- not a member: the access rules refuse it anyway
   v_old := p_old; v_new := p_new;
   if v_old is null or jsonb_typeof(v_old) <> 'array' then v_old := '[]'::jsonb; end if;
+
+  -- profiles: an engineer sees the jobs assigned to his name, so he can't take another person's name or login
+  if p_key = 'org:users' then
+    if v_role <> 'engineer' then return null; end if;
+    if v_new is null or jsonb_typeof(v_new) <> 'array' then return 'The team list must be a list of people.'; end if;
+    v_me := coalesce(auth.uid()::text, '');
+    select lower(m.email) into v_email from public.ppm_members m where m.org_id = p_org and m.user_id = auth.uid();
+    if exists (select 1 from jsonb_array_elements(v_old) o where jsonb_typeof(o) = 'object' and coalesce(o ->> 'loginId', '') <> ''
+               and not exists (select 1 from jsonb_array_elements(v_new) n where n ->> 'id' = o ->> 'id')) then
+      return 'Your role (Engineer) can''t remove a profile someone signs in with.'; end if;
+    for v_n in select x from jsonb_array_elements(v_new) x loop
+      continue when jsonb_typeof(v_n) <> 'object';
+      v_o := (select x from jsonb_array_elements(v_old) x where x ->> 'id' = v_n ->> 'id' limit 1);
+      continue when v_o is not null and v_o = v_n;
+      if coalesce(v_n ->> 'loginId', '') not in ('', v_me) and (v_o is null or (v_o ->> 'loginId') is distinct from (v_n ->> 'loginId')) then
+        return 'Your role (Engineer) can''t link a profile to someone else''s login.'; end if;
+      if v_o is not null and coalesce(v_o ->> 'loginId', '') <> '' and (v_n ->> 'loginId') is distinct from (v_o ->> 'loginId') then
+        return 'Your role (Engineer) can''t change which login a profile belongs to.'; end if;
+      if (v_n ->> 'loginEmail') is distinct from (v_o ->> 'loginEmail') and coalesce(v_n ->> 'loginEmail', '') <> '' and lower(v_n ->> 'loginEmail') <> coalesce(v_email, '') then
+        return 'Your role (Engineer) can''t give a profile someone else''s email.'; end if;
+      if v_o is not null and coalesce(v_o ->> 'loginId', '') <> '' and (v_n ->> 'name') is distinct from (v_o ->> 'name') then
+        return 'Your role (Engineer) can''t rename a profile someone signs in with. Jobs are assigned by name, so ask the office.'; end if;
+      if coalesce(v_n ->> 'loginId', '') = v_me and v_me <> '' and (v_o is null or coalesce(v_o ->> 'loginId', '') = '')
+         and exists (select 1 from jsonb_array_elements(v_new) y where y ->> 'loginId' = v_me and y ->> 'id' is distinct from v_n ->> 'id') then
+        return 'You already have a profile.'; end if;
+      if (v_o is null or (v_n ->> 'name') is distinct from (v_o ->> 'name'))
+         and exists (select 1 from jsonb_array_elements(v_new) y where jsonb_typeof(y) = 'object' and y ->> 'id' is distinct from v_n ->> 'id'
+                     and lower(btrim(coalesce(y ->> 'name', ''))) = lower(btrim(coalesce(v_n ->> 'name', '')))) then
+        return format('Someone in the team is already called %s.', v_n ->> 'name'); end if;
+    end loop;
+    return null;
+  end if;
 
   -- money: an engineer's new records leave prices and costs empty, and an engineer can't change them on existing ones
   if v_role = 'engineer' and p_key in ('org:works', 'org:services', 'org:spares') then
@@ -867,6 +913,23 @@ begin
        where jsonb_typeof(n) = 'object'
          and ((o is not null and (n -> 'invoiceNeeded') is distinct from (o -> 'invoiceNeeded')) or (o is null and coalesce(n ->> 'invoiceNeeded', '') <> ''))) then
     return 'Only finance or an FM manager can say a job needs no invoice.'; end if;
+  -- engineers and jobs the office hasn't accepted yet (round 31.3): he can start one straight away if it's a type the
+  -- office allows, or he marked it as a small job (when the office has set a small-job limit). Otherwise it waits.
+  if v_role = 'engineer' then
+    select ppm_private.j(value) into v_set from public.kv_store where org_id = p_org and key = 'org:settings' and scope = 'shared';
+    if v_set is null or jsonb_typeof(v_set) <> 'object' then v_set := '{}'::jsonb; end if;
+    if exists (
+         select 1 from jsonb_array_elements(v_new) n
+         left join lateral (select x from jsonb_array_elements(v_old) x where x ->> 'id' = n ->> 'id' limit 1) ox(o) on true
+         where jsonb_typeof(n) = 'object'
+           and coalesce(n ->> 'triagedAt', '') = ''
+           and (o is null or (coalesce(o ->> 'status', '') = 'requested' and coalesce(o ->> 'triagedAt', '') = ''))
+           and coalesce(n ->> 'status', 'requested') <> coalesce(o ->> 'status', 'requested')
+           and not (coalesce(n ->> 'status', '') in ('in_progress', 'completed')
+                    and ((jsonb_typeof(v_set -> 'engineerStartTypes') = 'array' and coalesce(n ->> 'category', '') <> '' and (v_set -> 'engineerStartTypes') ? (n ->> 'category'))
+                         or (coalesce(n -> 'smallJob' = 'true'::jsonb, false) and jsonb_typeof(v_set -> 'smallJobLimit') = 'number' and (v_set -> 'smallJobLimit')::numeric > 0)))) then
+      return 'Only the office can move this job on: it hasn''t been accepted yet. An engineer can start it straight away only if it''s a type the office allows, or a small job.'; end if;
+  end if;
   v_approver := public.ppm_can_approve(p_org);
   -- the limit: settings.approvalThreshold; never set at all = £1,000, the app's default (0 or empty = no limit)
   select case when not coalesce(ppm_private.j(value) ? 'approvalThreshold', false) then 1000
@@ -913,7 +976,7 @@ create or replace function public.ppm_list_guard() returns trigger
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare v_role text; v_old jsonb; v_msg text;
 begin
-  if new.scope <> 'shared' or auth.uid() is null or new.key not in ('org:devices', 'org:works', 'org:services', 'org:spares') then return new; end if;
+  if new.scope <> 'shared' or auth.uid() is null or new.key not in ('org:devices', 'org:works', 'org:services', 'org:spares', 'org:users') then return new; end if;
   v_role := public.ppm_role(new.org_id);
   if v_role is null then return new; end if;   -- not a member: the access rules refuse it anyway
   v_old := case when tg_op = 'UPDATE' then ppm_private.j(old.value) else null end;
@@ -1002,12 +1065,13 @@ create or replace function public.ppm_sees_money(p_org uuid) returns boolean
 language sql stable security definer set search_path = public, pg_temp as $$
   select exists (select 1 from public.ppm_members where org_id = p_org and user_id = auth.uid() and role <> 'engineer')
 $$;
--- reading: members read their company's rows; prices only for those who see money. Changes only go through
+-- reading: the office reads its company's rows straight from the tables; engineers only through ppm_read_list, which leaves out
+-- prices and amounts in comments and gives them only the jobs assigned to them (round 31.3). Changes only go through
 -- ppm_save_list and the QR pages' own functions — nobody writes these tables directly.
-create policy ppm_works_read on public.ppm_works for select to authenticated using (public.ppm_is_member(org_id));
-create policy ppm_work_events_read on public.ppm_work_events for select to authenticated using (public.ppm_is_member(org_id));
+create policy ppm_works_read on public.ppm_works for select to authenticated using (public.ppm_sees_money(org_id));
+create policy ppm_work_events_read on public.ppm_work_events for select to authenticated using (public.ppm_sees_money(org_id));
 create policy ppm_work_money_read on public.ppm_work_money for select to authenticated using (public.ppm_sees_money(org_id));
-create policy ppm_visits_read on public.ppm_visits for select to authenticated using (public.ppm_is_member(org_id));
+create policy ppm_visits_read on public.ppm_visits for select to authenticated using (public.ppm_sees_money(org_id));
 create policy ppm_visit_money_read on public.ppm_visit_money for select to authenticated using (public.ppm_sees_money(org_id));
 create policy ppm_list_versions_read on public.ppm_list_versions for select to authenticated using (public.ppm_is_member(org_id));
 revoke all on public.ppm_works, public.ppm_work_money, public.ppm_work_events, public.ppm_visits, public.ppm_visit_money, public.ppm_list_versions from anon;
@@ -1072,6 +1136,17 @@ begin
   end if;
   return null;
 end $$;
+-- the name of the signed-in person's profile in this company (jobs are assigned by name): the profile linked to their
+-- login, or the one set up for their email that nobody has linked yet
+create or replace function ppm_private.my_name(p_org uuid) returns text
+language sql stable security definer set search_path = public, pg_temp as $$
+  with u as (select e from public.kv_store k cross join lateral jsonb_array_elements(case when jsonb_typeof(ppm_private.j(k.value)) = 'array' then ppm_private.j(k.value) else '[]'::jsonb end) e
+             where k.org_id = p_org and k.key = 'org:users' and k.scope = 'shared')
+  select nullif(btrim(coalesce(
+    (select e ->> 'name' from u where e ->> 'loginId' = auth.uid()::text limit 1),
+    (select e ->> 'name' from u, public.ppm_members m where m.org_id = p_org and m.user_id = auth.uid()
+       and coalesce(e ->> 'loginId', '') = '' and lower(e ->> 'loginEmail') = lower(m.email) limit 1), '')), '')
+$$;
 -- one record with its prices and timeline (null if there isn't one)
 create or replace function ppm_private.full_row(p_org uuid, p_key text, p_id text) returns jsonb
 language plpgsql stable security definer set search_path = public, pg_temp as $$
@@ -1202,10 +1277,19 @@ end $$;
 -- per record, so a save can tell whether someone else changed a record in the meantime.
 create or replace function public.ppm_read_list(p_org uuid, p_key text) returns jsonb
 language plpgsql stable security definer set search_path = public, pg_temp as $$
-declare v_role text := public.ppm_role(p_org);
+declare v_role text := public.ppm_role(p_org); v_name text; v_val jsonb;
 begin
   if v_role is null then raise exception 'You''re not a member of this company.' using errcode = '42501'; end if;
   if ppm_private.table_of(p_key) is null then raise exception 'That list isn''t kept in a table.' using errcode = '22023'; end if;
+  -- engineers see only the jobs assigned to them (the owner's decision, 2 Dec 2026) — each with its whole history
+  if v_role = 'engineer' and p_key = 'org:works' then
+    v_name := ppm_private.my_name(p_org);
+    v_val := coalesce((select jsonb_agg(e order by i) from jsonb_array_elements(ppm_private.compose(p_org, p_key, false)) with ordinality t(e, i)
+                       where v_name is not null and lower(btrim(coalesce(e ->> 'assignee', ''))) = lower(v_name)), '[]'::jsonb);
+    return jsonb_build_object('value', v_val, 'version', ppm_private.list_version(p_org, p_key),
+                              'rows', coalesce((select jsonb_object_agg(r.k, r.v) from jsonb_each_text(ppm_private.row_versions(p_org, p_key)) r(k, v)
+                                                where exists (select 1 from jsonb_array_elements(v_val) e where e ->> 'id' = r.k)), '{}'::jsonb));
+  end if;
   return jsonb_build_object('value', ppm_private.compose(p_org, p_key, v_role <> 'engineer'), 'version', ppm_private.list_version(p_org, p_key),
                             'rows', ppm_private.row_versions(p_org, p_key));
 end $$;
@@ -1217,7 +1301,7 @@ create or replace function public.ppm_save_list(p_org uuid, p_key text, p_upsert
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare v_role text := public.ppm_role(p_org); v_money boolean; v_mf text[] := ppm_private.money_fields(p_key);
   u jsonb; d jsonb; v_old jsonb; v_rec jsonb; v_olds jsonb := '[]'::jsonb; v_news jsonb := '[]'::jsonb; v_msg text; v_n int; v_k int := 0; v_base bigint;
-  v_newcount int; v_ids text[] := array[]::text[];
+  v_newcount int; v_ids text[] := array[]::text[]; v_name text; v_mine boolean;
 begin
   if v_role is null then raise exception 'You''re not a member of this company.' using errcode = '42501'; end if;
   if ppm_private.table_of(p_key) is null then raise exception 'That list isn''t kept in a table.' using errcode = '22023'; end if;
@@ -1225,6 +1309,16 @@ begin
   if jsonb_typeof(coalesce(p_upsert, '[]'::jsonb)) <> 'array' or jsonb_typeof(coalesce(p_delete, '[]'::jsonb)) <> 'array' then raise exception 'Nothing to save.' using errcode = '22023'; end if;
   v_money := v_role <> 'engineer';
   perform ppm_private.lock_list(p_org, p_key);
+  -- 0. engineers change only the jobs assigned to them (they can still report new ones, and pass theirs on)
+  if v_role = 'engineer' and p_key = 'org:works' then
+    v_name := ppm_private.my_name(p_org);
+    for u in select x from jsonb_array_elements(coalesce(p_upsert, '[]'::jsonb) || coalesce(p_delete, '[]'::jsonb)) x loop
+      v_old := ppm_private.full_row(p_org, p_key, u ->> 'id');
+      v_mine := v_old is null or (v_name is not null and lower(btrim(coalesce(v_old ->> 'assignee', ''))) = lower(v_name));
+      if not v_mine then
+        raise exception 'That job isn''t assigned to you any more (or not yet), so it can''t be changed from here. You''ll see it again if it''s assigned to you.' using errcode = '42501'; end if;
+    end loop;
+  end if;
   -- 1. has anyone changed these records since they were read?
   for u in select x from jsonb_array_elements(coalesce(p_upsert, '[]'::jsonb)) x loop
     if jsonb_typeof(u -> 'rec') <> 'object' or coalesce(u ->> 'id', '') = '' or (u -> 'rec' ->> 'id') is distinct from (u ->> 'id') then raise exception 'Each record needs its id.' using errcode = '22023'; end if;

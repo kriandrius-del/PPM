@@ -1,11 +1,13 @@
 // Add/edit service, log a visit, service history, import and service library.
 import { PlacePicker } from "../features/assets/PlacePicker.jsx";
+import { engineerMayStart } from "../app/permissions.js";
+import { limitText } from "../features/operations/StartRule.jsx";
 import { placeFields, placeLabel, placeOf, roomFor } from "../features/assets/places.js";
 import { useEffect, useMemo, useState } from "react";
 import { Archive, Ban, BookOpen, Camera, CheckCircle2, CheckSquare, ChevronDown, ClipboardList, Copy, Download, FileSpreadsheet, HardHat, ImagePlus, KeyRound, Link2, Loader2, Mail, MapPin, PauseCircle, Pencil, Plus, Printer, RefreshCw, ShieldCheck, SkipForward, Square, Star, StickyNote, Trash2, TrendingUp, Upload, X } from "lucide-react";
 import { Badge, CategoryOptions, ConfirmDeleteButton, CustomFieldInputs, ExportButton, Field, Modal, PhotoStrip, PrimaryButton, Select, SignOffSection, SubCategoryField, TextArea, TextInput, ToggleButton, inputStyle } from "../components/ui.jsx";
 import { CHECKLIST_PRESETS, CONDITION_GRADES, CRITICALITY, FREQ_HINTS, IMPORT_FIELDS, JOB_TEMPLATES, LATE_REASONS, MONTH_NAMES, PERMIT_TYPES, SKIP_REASONS, WORK_BUDGET_TYPES, WORK_CATEGORIES, WORK_PRIORITIES, WORK_STATUSES } from "../lib/constants.js";
-import { ACTIVE_HIDE_MONEY, ACTIVE_BRAND, ACTIVE_CAN_APPROVE, ACTIVE_CAN_EDIT, ACTIVE_CAN_MANAGE_ASSETS, ACTIVE_CURRENCY_CODE, ACTIVE_TEMPLATES, ACTIVE_USERS, AREA_SUGGESTIONS_CACHE, CATEGORY_KEYS, CATEGORY_META, PARENT_CANDIDATES_CACHE, TAG_SUGGESTIONS_CACHE } from "../lib/globals.js";
+import { ACTIVE_ROLE, ACTIVE_HIDE_MONEY, ACTIVE_BRAND, ACTIVE_CAN_APPROVE, ACTIVE_CAN_EDIT, ACTIVE_CAN_MANAGE_ASSETS, ACTIVE_CURRENCY_CODE, ACTIVE_TEMPLATES, ACTIVE_USERS, AREA_SUGGESTIONS_CACHE, CATEGORY_KEYS, CATEGORY_META, PARENT_CANDIDATES_CACHE, TAG_SUGGESTIONS_CACHE } from "../lib/globals.js";
 import { buildAssetRecord, buildBlankChecklist, openPrintReport, tableHtml } from "../lib/reports.js";
 import { addDays, addMonths, appBaseUrl, availability, checklistLabel, compressImage, currentDowntime, daysUntil, downloadBlob, dueStatus, escapeHtml, fmtDate, formatCustomValues, gbp, missingRequiredFields, parseDelimited, parseReading, replacementYear, toCSV, toISO, uid } from "../lib/utils.js";
 import { TEMPLATE_EXAMPLE_PREFIX, buildServicesTemplate, readSpreadsheetRows } from "../lib/excelTemplate.js";
@@ -1171,7 +1173,7 @@ export function LogServiceModal({ planLine = null, overspendPct = 0, onVerify, s
 --------------------------------------------------------- */
 // PLACE: a job on a room, floor or building with no asset (Phase 1 decision, round 30.4).
 const PLACE = "__place";
-export function AddWorkModal({ siteId = "", buildings = [], spaces = [], jobTemplates = null, onSaveJobTemplates, openWorks = [], prefill = null, devices, suppliers = [], defaultDeviceId, defaultPlace = null, onClose, onSave }) {
+export function AddWorkModal({ startRule = null, me = "", siteId = "", buildings = [], spaces = [], jobTemplates = null, onSaveJobTemplates, openWorks = [], prefill = null, devices, suppliers = [], defaultDeviceId, defaultPlace = null, onClose, onSave }) {
   const hasPlaces = buildings.some((b) => b.locationId === siteId) || spaces.some((x) => x.locationId === siteId);
   const [deviceId, setDeviceId] = useState(defaultDeviceId === PLACE ? (hasPlaces ? PLACE : devices[0]?.id) : defaultDeviceId || devices[0]?.id || (hasPlaces ? PLACE : undefined));
   const onPlace = deviceId === PLACE;
@@ -1206,6 +1208,13 @@ export function AddWorkModal({ siteId = "", buildings = [], spaces = [], jobTemp
   useEffect(() => { const d = devices.find((x) => x.id === deviceId); if (!prefill?.priority && d?.criticality === "critical") setPriority("high"); }, []);
   const [photos, setPhotos] = useState([]);
   const [busy, setBusy] = useState(false);
+  // engineers (2 Dec 2026): a job they report goes to the office — unless it's a type the office lets them start
+  // straight away, or they mark it as a small job (under the office's limit); then they can do it now themselves
+  const eng = ACTIVE_ROLE === "engineer";
+  const [smallJob, setSmallJob] = useState(false);
+  const [doNow, setDoNow] = useState(false);
+  const smallLimit = Number(startRule?.smallLimit) || 0;
+  const mayStart = eng && !!engineerMayStart({ category: category || null, smallJob }, startRule);
 
   async function handleFiles(e) {
     const files = Array.from(e.target.files || []);
@@ -1224,7 +1233,8 @@ export function AddWorkModal({ siteId = "", buildings = [], spaces = [], jobTemp
     if (onPlace && !where.buildingId && !where.spaceId) { setPlaceErr("Choose the building, and the floor or room if you know it, where the job is."); return; }
     if (!onPlace && suppliers.find((s) => s.id === supplierId)?.status === "blocked" && !window.confirm("This supplier is marked 'Do not use'. Raise the work anyway?")) return;
     const placeBits = onPlace ? { deviceId: null, locationId: siteId, ...placeFields(where, spaces), placeName: placeLabel(placeOf({ locationId: siteId, ...placeFields(where, spaces) }, { buildings, spaces })), supplierId: null } : {};
-    onSave({ warranty: warranty && underWarranty ? true : undefined, category: category || null, deviceId, description: description.trim(), quoteAmount: quoteAmount ? Number(quoteAmount) : 0, dateRaised, status, budgetType, photos, priority, supplierId: supplierId || null, comments: [], poNumber: poNumber.trim(), custom: Object.keys(workCustom).length ? workCustom : undefined, ...placeBits });
+    const engBits = eng ? { ...(smallJob ? { smallJob: true, smallJobBy: me || undefined } : {}), ...(mayStart && doNow && me ? { assignee: me } : {}) } : {};
+    onSave({ ...engBits, warranty: warranty && underWarranty ? true : undefined, category: category || null, deviceId, description: description.trim(), quoteAmount: quoteAmount ? Number(quoteAmount) : 0, dateRaised, status: eng ? (mayStart && doNow && me ? "in_progress" : "requested") : status, budgetType, photos, priority, supplierId: supplierId || null, comments: [], poNumber: poNumber.trim(), custom: Object.keys(workCustom).length ? workCustom : undefined, ...placeBits });
   }
   return (
     <Modal title="Add extra work" onClose={onClose}>
@@ -1293,11 +1303,17 @@ export function AddWorkModal({ siteId = "", buildings = [], spaces = [], jobTemp
           {!ACTIVE_HIDE_MONEY && <Field label={`Quote amount (${ACTIVE_CURRENCY_CODE})`}><TextInput type="number" min="0" step="0.01" value={quoteAmount} onChange={(e) => setQuoteAmount(e.target.value)} placeholder="0.00" /></Field>}
           <Field label="Date raised"><TextInput type="date" value={dateRaised} onChange={(e) => setDateRaised(e.target.value)} /></Field>
         </div>
-        <Field label="Status">
+        {eng ? (
+          <div data-testid="engineer-start" style={{ background: "var(--card-hi)", borderRadius: 10, padding: "9px 11px", display: "flex", flexDirection: "column", gap: 7, fontSize: 12.5 }}>
+            {smallLimit > 0 && <label style={{ display: "flex", alignItems: "center", gap: 7, cursor: "pointer", fontWeight: 600 }}><input type="checkbox" checked={smallJob} onChange={(e) => { setSmallJob(e.target.checked); if (!e.target.checked && !engineerMayStart({ category: category || null }, startRule)) setDoNow(false); }} style={{ margin: 0 }} /> Small job — under {limitText(smallLimit)}</label>}
+            {mayStart && <label style={{ display: "flex", alignItems: "center", gap: 7, cursor: "pointer", fontWeight: 600 }}><input type="checkbox" checked={doNow} onChange={(e) => setDoNow(e.target.checked)} style={{ margin: 0 }} /> I'll do it now — assign it to me and start</label>}
+            <span style={{ color: "var(--muted)" }}>{mayStart && doNow ? "It's yours: it starts now, and the office checks it when it's finished." : mayStart ? "You can start this one straight away, or leave it for the office." : "This goes to the office, who accept it and assign it. You'll see it in your jobs once it's assigned to you."}</span>
+          </div>
+        ) : <Field label="Status">
           <Select value={status} onChange={(e) => setStatus(e.target.value)}>
             {WORK_STATUSES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
           </Select>
-        </Field>
+        </Field>}
         {ACTIVE_HIDE_MONEY ? <div style={{ fontSize: 11.5, color: "var(--faint)" }}>The office adds the quote and any costs.</div> : <Field label="Budget type">
           <Select value={budgetType} onChange={(e) => setBudgetType(e.target.value)}>
             {WORK_BUDGET_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}

@@ -14,7 +14,7 @@
      through signed links that only work for signed-in members;
    - simultaneous edits are merged record-by-record; changes made offline are queued and sent later.
 */
-import { canWrite, hasFieldRules, isReadOnly, writeRefusal } from "./app/permissions.js";
+import { canWrite, hasFieldRules, isReadOnly, startRuleOf, writeRefusal } from "./app/permissions.js";
 
 const REMOTE_CFG_KEY = "ppm:remote";
 const SESSION_KEY = "ppm:session";
@@ -541,7 +541,8 @@ function installCloud(cfg) {
         // your role can't change this: say so now rather than queueing something the database will refuse
         const canon = (v) => (typeof v === "string" ? v.replace(SIGNED_RE(), (m, p) => MEDIA_PREFIX + p) : v);
         const limit = (() => { try { const st = JSON.parse(baseCache.get("org:settings") || "{}"); return "approvalThreshold" in st ? Number(st.approvalThreshold) || 0 : 1000; } catch (e) { return 1000; } })();   // never set = the app's £1,000 default
-        const refused = writeRefusal(ctx.role, key, base === undefined ? null : canon(base), canon(value), { canApprove: ctx.canApprove, limit });
+        const startRule = (() => { try { return startRuleOf(JSON.parse(baseCache.get("org:settings") || "{}")); } catch (e) { return startRuleOf({}); } })();
+        const refused = writeRefusal(ctx.role, key, base === undefined ? null : canon(base), canon(value), { canApprove: ctx.canApprove, limit, startRule, userId: ctx.userId, email: ctx.email });
         if (refused) { const e = new Error(refused); e.status = 403; e.denied = true; throw e; }
         try {
           await serial(key, async () => { await remoteSet(key, value, base); if (pending[pk] !== undefined) { delete pending[pk]; savePending(); } });

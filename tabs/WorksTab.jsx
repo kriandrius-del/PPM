@@ -10,9 +10,10 @@ import { usePlaceText } from "../features/assets/PlacePicker.jsx";
 import { JobNext, JobTimeline, LifecycleStrip, StageChip } from "../features/operations/JobLifecycle.jsx";
 import { INVOICE_ROLES, isOffice, jobStages, needsCheck, needsInvoice, needsTriage } from "../features/operations/lifecycle.js";
 import { NeedsAJob } from "../features/operations/NeedsAJob.jsx";
+import { StartRulePanel, startRuleSummary } from "../features/operations/StartRule.jsx";
 import { buildStyledSheet, excelColour, xlsxBlob } from "../lib/excelTemplate.js";
 
-export function WorksTab({ suggestions = [], onRaiseSuggestion, onDismissSuggestion, focus = null, budgetByCat = null, initialOpenId = null, onDuplicateWork, onInvoiceFromWork, onPoFromWork, onImportWorks, spares = [], onUseSpare, onLogChase, onRepeat, invoices = [], locationName = "", onConvertToProject, slaWorkingDays = false, onBulkUpdate, onSetSla, works, deviceById, supplierById, suppliers, onUpdate, onDelete, onAdd, hasDevices, currentUserName, approvalThreshold = 0, onSetThreshold, onConvertToPlan, onConvertToService }) {
+export function WorksTab({ startRule = null, onSetStartRule, suggestions = [], onRaiseSuggestion, onDismissSuggestion, focus = null, budgetByCat = null, initialOpenId = null, onDuplicateWork, onInvoiceFromWork, onPoFromWork, onImportWorks, spares = [], onUseSpare, onLogChase, onRepeat, invoices = [], locationName = "", onConvertToProject, slaWorkingDays = false, onBulkUpdate, onSetSla, works, deviceById, supplierById, suppliers, onUpdate, onDelete, onAdd, hasDevices, currentUserName, approvalThreshold = 0, onSetThreshold, onConvertToPlan, onConvertToService }) {
   const [importOpen, setImportOpen] = useState(false);
   const placeText = usePlaceText();
   // what a job is for: its asset's name, or — for a job with no asset — where it is
@@ -97,6 +98,10 @@ export function WorksTab({ suggestions = [], onRaiseSuggestion, onDismissSuggest
           <div style={{ fontSize: 16, fontWeight: 700, fontFamily: "'IBM Plex Mono', monospace", color: "var(--warn)" }}>{gbp(nonControllableTotal)}</div>
         </div>
       </div>}
+      {ACTIVE_ROLE === "engineer" && <div data-testid="engineer-jobs-note" style={{ fontSize: 12, color: "var(--muted)", background: "var(--card-hi)", borderRadius: 9, padding: "8px 10px", marginBottom: 8 }}>
+        You see the jobs assigned to you. A job you report goes to the office, and shows here once it's assigned to you{startRule && (startRule.types?.length || startRule.smallLimit > 0) ? ` — unless you can start it straight away (${startRuleSummary(startRule)}).` : "."}
+      </div>}
+      {startRule && ACTIVE_ROLE !== "engineer" && <StartRulePanel rule={startRule} canChange={ACTIVE_CAN_EDIT && ["owner", "admin", "manager"].includes(ACTIVE_ROLE)} onSave={onSetStartRule} />}
       {slaEdit ? (
         <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginBottom: 8, fontSize: 11.5, color: "var(--muted)" }}>
           Target days —
@@ -273,7 +278,7 @@ export function WorksTab({ suggestions = [], onRaiseSuggestion, onDismissSuggest
       )}
       {openWork && (
         <WorkDetailModal info={infoOf(openWork)} invoiced={isInvoiced(openWork)} catBudget={budgetByCat?.[deviceById?.[works.find((x) => x.id === openWorkId)?.deviceId]?.serviceCategory || "maintenance"] || null} allWorks={works} onDuplicate={onDuplicateWork ? () => { onDuplicateWork(openWork); setOpenWorkId(null); } : null} onInvoice={onInvoiceFromWork ? () => onInvoiceFromWork(openWork) : null} onRaisePO={onPoFromWork ? () => onPoFromWork(openWork) : null} spares={spares} onUseSpare={onUseSpare ? (sid, q) => onUseSpare(openWork.id, sid, q) : null} onRepeat={onRepeat ? () => { const w = openWork; setOpenWorkId(null); onRepeat(w); } : null} locationName={locationName} invoicedTotal={invoices.filter((iv) => iv.workId === openWork.id || (openWork.poNumber && iv.poNumberText === openWork.poNumber)).reduce((t, iv) => t + (Number(iv.amount) || 0), 0)} work={openWork} device={deviceById[openWork.deviceId]} suppliers={suppliers} currentUserName={currentUserName}
-          approvalThreshold={approvalThreshold} needsApproval={needsApproval(openWork)}
+          approvalThreshold={approvalThreshold} needsApproval={needsApproval(openWork)} startRule={startRule}
           onConvertToProject={onConvertToProject ? () => { onConvertToProject(openWork); setOpenWorkId(null); } : null}
           onConvertToPlan={() => onConvertToPlan?.(openWork)} onConvertToService={onConvertToService ? () => onConvertToService(openWork) : null}
           onClose={() => setOpenWorkId(null)} onUpdate={(patch) => onUpdate(openWork.id, patch)}
@@ -283,7 +288,7 @@ export function WorksTab({ suggestions = [], onRaiseSuggestion, onDismissSuggest
   );
 }
 
-export function WorkDetailModal({ info = null, invoiced = false, catBudget = null, allWorks = [], onDuplicate, onInvoice, onRaisePO, spares = [], onUseSpare, onRepeat, locationName = "", invoicedTotal = 0, onConvertToProject, work, device, suppliers, currentUserName, onClose, onUpdate, onDelete, approvalThreshold = 0, needsApproval = false, onConvertToPlan, onConvertToService }) {
+export function WorkDetailModal({ startRule = null, info = null, invoiced = false, catBudget = null, allWorks = [], onDuplicate, onInvoice, onRaisePO, spares = [], onUseSpare, onRepeat, locationName = "", invoicedTotal = 0, onConvertToProject, work, device, suppliers, currentUserName, onClose, onUpdate, onDelete, approvalThreshold = 0, needsApproval = false, onConvertToPlan, onConvertToService }) {
   const placeText = usePlaceText();
   // what the job is for: its asset, or (no asset) the room, floor or building it's on
   const jobName = device ? device.name : (placeText(work) || work.placeName || "Job on a room or building");
@@ -299,8 +304,8 @@ export function WorkDetailModal({ info = null, invoiced = false, catBudget = nul
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div style={{ fontSize: 13.5, color: "var(--text-2)", whiteSpace: "pre-wrap" }}>{work.description}</div>
         {info && <LifecycleStrip info={info} />}
-        {info && <JobNext work={work} info={info} jobName={jobName} device={device} suppliers={suppliers} me={currentUserName} locationName={locationName} invoiced={invoiced || invoicedTotal > 0} needsApproval={needsApproval} onUpdate={onUpdate} onRaisePO={onRaisePO} onInvoice={onInvoice} />}
-        <div style={{ fontSize: 11.5, color: "var(--faint)" }}>Raised {fmtDate(work.dateRaised)}{work.requestedBy ? ` by ${work.requestedBy}` : work.loggedBy ? ` by ${work.loggedBy}` : ""}{work.source === "checklist" ? " · from a failed checklist item" : work.source === "request" ? " · via request portal" : ""}</div>
+        {info && <JobNext work={work} info={info} jobName={jobName} device={device} suppliers={suppliers} me={currentUserName} locationName={locationName} invoiced={invoiced || invoicedTotal > 0} needsApproval={needsApproval} startRule={startRule} onUpdate={onUpdate} onRaisePO={onRaisePO} onInvoice={onInvoice} />}
+        <div style={{ fontSize: 11.5, color: "var(--faint)" }}>Raised {fmtDate(work.dateRaised)}{work.requestedBy ? ` by ${work.requestedBy}` : work.loggedBy ? ` by ${work.loggedBy}` : ""}{work.source === "checklist" ? " · from a failed checklist item" : work.source === "request" ? " · via request portal" : ""}{work.smallJob ? ` · marked as a small job${work.smallJobBy ? ` by ${work.smallJobBy}` : ""}` : ""}</div>
         <div style={{ display: "flex", gap: 10 }}>
           <Field label="Status">
             <Select value={work.status} disabled={!ACTIVE_CAN_EDIT} onChange={(e) => {

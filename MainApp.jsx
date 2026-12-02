@@ -27,7 +27,7 @@ import { budgetModel } from "./tabs/BudgetPlus.jsx";
 import { AppShell, liveState } from "./app/AppShell.jsx";
 import { AREA_BY_KEY, alertTarget, areasFor, canSeeArea, defaultSection, otherAreasFor, phoneAreas, resolveTarget, sectionLabel } from "./app/navigation.js";
 import { brandCssVars, brandFrom } from "./lib/brand.js";
-import { GO_AHEAD, ROLES, seesMoney, canEditSection, canManageAssets, canWrite, canWriteSettings, homeKind, isAdminRole, isApprover, isReadOnly, normaliseRole } from "./app/permissions.js";
+import { GO_AHEAD, ROLES, seesMoney, startRuleOf, canEditSection, canManageAssets, canWrite, canWriteSettings, homeKind, isAdminRole, isApprover, isReadOnly, normaliseRole } from "./app/permissions.js";
 import { CommandCentre } from "./features/home/CommandCentre.jsx";
 import { useWorks } from "./features/operations/useWorks.js";
 import { usePlanned } from "./features/operations/usePlanned.js";
@@ -2094,7 +2094,13 @@ export function MainApp() {
     if (actionId && actions.some((a) => a.id === actionId)) persist.actions(actions.map((a) => a.id === actionId ? { ...a, workId: id } : a));
     if (incidentId) persist.incidents(incidents.map((i) => i.id === incidentId ? { ...i, workId: id } : i));
     setAddWorkFor(null); setWorkPrefill(null); setWorkPlace(null);
-    showToast("Extra work added", `${jobWhat(work, deviceById, { buildings, spaces })} — ${String(work.description || "").slice(0, 60)}`);
+    if (role === "engineer" && work.assignee !== currentUser?.name) {
+      // engineers see only the jobs assigned to them (2 Dec 2026): this one goes to the office and leaves their list
+      showToast("Sent to the office", "It shows in your jobs once it's assigned to you.");
+      setTimeout(() => refreshRef.current?.(true), 4000);
+      return;
+    }
+    showToast(role === "engineer" ? "Job started" : "Extra work added", `${jobWhat(work, deviceById, { buildings, spaces })} — ${String(work.description || "").slice(0, 60)}`);
   }
   function updateWorkStatus(id, status) { updateWork(id, { status }); }
   function convertWorkToPlanLine(work) {
@@ -2207,6 +2213,7 @@ export function MainApp() {
   }
   // Jobs: the approval rules, the job's life (stages, quality check, timeline) and refusals live in
   // features/operations/useWorks.js (Phase 2). MainApp keeps the state and the saving.
+  const startRule = useMemo(() => startRuleOf(settings), [settings.engineerStartTypes, settings.smallJobLimit]); // eslint-disable-line react-hooks/exhaustive-deps
   const worksActions = useWorks({ works, persistWorks: persist.works, userName: currentUser?.name, role, canApprove: canApproveQuotes, limit: approvalLimit, hideMoney, showToast, tellUser, supplierName: (id) => supplierById[id]?.name || "" });
   const { updateWork } = worksActions;
   // Planned maintenance in the field: inspections, photos, meter readings, the visit in progress (features/operations/usePlanned.js)
@@ -2502,7 +2509,7 @@ export function MainApp() {
   ];
   const myName = currentUser?.name || "";
   const engineerData = {
-    myJobs: locWorks.filter((w) => !["completed", "rejected"].includes(w.status) && ((myName && w.assignee === myName) || (!w.assignee && w.priority === "high"))).sort((a, b) => (b.assignee === myName) - (a.assignee === myName)).map((w) => ({ key: w.id, title: w.description, sub: [jobWhat(w, deviceById, { buildings, spaces }), jobStages(w, { limit: approvalLimit, hideMoney }).label, w.scheduledFor ? `booked ${fmtDate(w.scheduledFor)}` : "", w.assignee ? "assigned to you" : "urgent, unassigned — take it"].filter(Boolean).join(" · "), tone: w.priority === "high" ? "danger" : "warn", go: () => openJob(w.id) })),
+    myJobs: locWorks.filter((w) => !["completed", "rejected"].includes(w.status) && myName && w.assignee === myName).map((w) => ({ key: w.id, title: w.description, sub: [jobWhat(w, deviceById, { buildings, spaces }), jobStages(w, { limit: approvalLimit, hideMoney }).label, w.scheduledFor ? `booked ${fmtDate(w.scheduledFor)}` : "", w.assignee ? "assigned to you" : "urgent, unassigned — take it"].filter(Boolean).join(" · "), tone: w.priority === "high" ? "danger" : "warn", go: () => openJob(w.id) })),
     duePpm: locDevices.filter((d) => d.nextServiceDate && d.nextServiceDate <= in7).sort((a, b) => (b.assignee === myName) - (a.assignee === myName) || a.nextServiceDate.localeCompare(b.nextServiceDate)).map((d) => ({ key: d.id, title: d.name, sub: [d.nextServiceDate < todayISO ? `overdue since ${fmtDate(d.nextServiceDate)}` : `due ${fmtDate(d.nextServiceDate)}`, d.area, d.assignee === myName ? "yours" : ""].filter(Boolean).join(" · "), tone: d.nextServiceDate < todayISO ? "danger" : "warn", go: () => setHistoryFor(d.id) })),
     checks: register.rows.filter((r) => r.id.startsWith("log-") && r.status !== "green").map((r) => ({ key: r.id, title: r.requirement, sub: r.reasons[0], tone: r.status === "red" ? "danger" : "warn", go: () => setTab("ops.logs") })),
     recent: (display.recent || []).map((id) => locDevices.find((d) => d.id === id)).filter(Boolean).slice(0, 5).map((d) => ({ key: d.id, title: d.name, sub: d.area || "", go: () => setHistoryFor(d.id) })),
@@ -2780,7 +2787,7 @@ export function MainApp() {
                 onEdit={(record) => setServiceModal({ deviceId: record.deviceId, record })} />
       );
       case "ops.works": return (
-              <WorksTab suggestions={suggestions} onRaiseSuggestion={raiseFromSuggestion} onDismissSuggestion={dismissSuggestion} focus={worksFocus} budgetByCat={Object.fromEntries(budgetModel({ year: new Date().getFullYear(), budgets: locBudgets, services: locServices, works: locWorks, suppliers: locSuppliers, devices: locDevices, budgetLines: locBudgetLines, costLines: costLines.filter((l) => l.locationId === selectedLocationId), bs: budgetSettingsFor() }).rows.map((r) => [r.cat, { budget: r.budget, forecast: r.forecast, label: CATEGORY_META[r.cat]?.label || r.cat }]))} key={jobOpen ? `${jobOpen.id}-${jobOpen.n}` : "works"} initialOpenId={jobOpen?.id || openJobOnLoad} onDuplicateWork={duplicateWork} onInvoiceFromWork={canWrite(role, SKEYS.invoices) ? invoiceFromWork : null} onPoFromWork={canWrite(role, SKEYS.purchaseOrders) ? poFromWork : null} onImportWorks={canWrite(role, SKEYS.devices) ? importWorks : null} spares={locSpares} onUseSpare={canWrite(role, SKEYS.spares) ? useSpareOnWork : null} onLogChase={logWorkChase} onRepeat={(w) => { setWorkPrefill({ description: w.description, priority: w.priority, category: w.category }); setAddWorkFor(w.deviceId); }} invoices={locInvoices} locationName={locationLabel({ locationId: selectedLocationId })} onConvertToProject={canWrite(role, SKEYS.projects) ? convertWorkToProject : null} onBulkUpdate={bulkUpdateWorks} slaWorkingDays={!!settings.slaWorkingDays} onSetSla={(v, wd) => { persist.settings({ ...settings, slaDays: v, slaWorkingDays: !!wd }); showToast("Target times saved", `High ${v.high}d · Medium ${v.medium}d · Low ${v.low}d`); }} works={locWorks} deviceById={deviceById} supplierById={supplierById} suppliers={locSuppliers}
+              <WorksTab startRule={startRule} onSetStartRule={canWriteSettings(role, ["engineerStartTypes", "smallJobLimit"]) ? (v) => { persist.settings({ ...settings, ...v }); showToast("Saved", "Which jobs engineers may start before the office accepts them"); } : null} suggestions={suggestions} onRaiseSuggestion={raiseFromSuggestion} onDismissSuggestion={dismissSuggestion} focus={worksFocus} budgetByCat={Object.fromEntries(budgetModel({ year: new Date().getFullYear(), budgets: locBudgets, services: locServices, works: locWorks, suppliers: locSuppliers, devices: locDevices, budgetLines: locBudgetLines, costLines: costLines.filter((l) => l.locationId === selectedLocationId), bs: budgetSettingsFor() }).rows.map((r) => [r.cat, { budget: r.budget, forecast: r.forecast, label: CATEGORY_META[r.cat]?.label || r.cat }]))} key={jobOpen ? `${jobOpen.id}-${jobOpen.n}` : "works"} initialOpenId={jobOpen?.id || openJobOnLoad} onDuplicateWork={duplicateWork} onInvoiceFromWork={canWrite(role, SKEYS.invoices) ? invoiceFromWork : null} onPoFromWork={canWrite(role, SKEYS.purchaseOrders) ? poFromWork : null} onImportWorks={canWrite(role, SKEYS.devices) ? importWorks : null} spares={locSpares} onUseSpare={canWrite(role, SKEYS.spares) ? useSpareOnWork : null} onLogChase={logWorkChase} onRepeat={(w) => { setWorkPrefill({ description: w.description, priority: w.priority, category: w.category }); setAddWorkFor(w.deviceId); }} invoices={locInvoices} locationName={locationLabel({ locationId: selectedLocationId })} onConvertToProject={canWrite(role, SKEYS.projects) ? convertWorkToProject : null} onBulkUpdate={bulkUpdateWorks} slaWorkingDays={!!settings.slaWorkingDays} onSetSla={(v, wd) => { persist.settings({ ...settings, slaDays: v, slaWorkingDays: !!wd }); showToast("Target times saved", `High ${v.high}d · Medium ${v.medium}d · Low ${v.low}d`); }} works={locWorks} deviceById={deviceById} supplierById={supplierById} suppliers={locSuppliers}
                 onUpdate={updateWork} onDelete={deleteWork} currentUserName={currentUser?.name}
                 approvalThreshold={Number(settings.approvalThreshold) || 0} onSetThreshold={canWriteSettings(role, ["approvalThreshold"]) && canApproveQuotes ? (v) => { persist.settings({ ...settings, approvalThreshold: Math.round((Number(v) || 0) * 100) / 100 }); showToast("Approval rule saved"); } : null}
                 onConvertToPlan={convertWorkToPlanLine} onConvertToService={canManage ? convertWorkToService : null}
@@ -3042,7 +3049,7 @@ export function MainApp() {
           onSyncBudget={() => syncDeviceToBudgetPlan(historyFor)} />
       )}
       {addWorkFor && (locDevices.length > 0 || siteHasPlaces) && (
-        <AddWorkModal defaultPlace={workPlace} siteId={selectedLocationId} buildings={buildings} spaces={spaces} jobTemplates={settings.jobTemplates || null} onSaveJobTemplates={saveJobTemplates} openWorks={locWorks.filter((w) => !["completed", "rejected"].includes(w.status))} prefill={workPrefill} devices={locDevices} suppliers={locSuppliers} defaultDeviceId={addWorkFor} onClose={() => { setAddWorkFor(null); setWorkPrefill(null); setWorkPlace(null); }} onSave={addWork} />
+        <AddWorkModal startRule={startRule} me={currentUser?.name || ""} defaultPlace={workPlace} siteId={selectedLocationId} buildings={buildings} spaces={spaces} jobTemplates={settings.jobTemplates || null} onSaveJobTemplates={saveJobTemplates} openWorks={locWorks.filter((w) => !["completed", "rejected"].includes(w.status))} prefill={workPrefill} devices={locDevices} suppliers={locSuppliers} defaultDeviceId={addWorkFor} onClose={() => { setAddWorkFor(null); setWorkPrefill(null); setWorkPlace(null); }} onSave={addWork} />
       )}
       {quickLog && (
         <QuickLogModal devices={locDevices} suppliers={locSuppliers} initialDeviceId={quickLog.deviceId} currentUserName={currentUser?.name}

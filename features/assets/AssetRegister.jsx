@@ -39,7 +39,7 @@ export function AssetRegister({ devices = [], archived = [], works = [], service
                   <td><b>{r.d.name}</b>{r.d.assetTag && <div className="fm-sub">{r.d.assetTag}{r.d.manufacturer ? ` · ${r.d.manufacturer} ${r.d.model || ""}` : ""}</div>}</td>
                   <td>{placeLabel(r.place) || <span className="fm-sub">{r.d.area || "—"}</span>}</td>
                   <td><Pill tone={r.status.tone} title={r.status.reasons.join("\n")}>{r.status.label}</Pill>{r.status.reasons[0] && <div className="fm-sub" style={{ marginTop: 3 }}>{r.status.reasons[0]}</div>}</td>
-                  <td>{r.d.condition ? <span style={{ color: CONDITION_GRADES[r.d.condition].color, fontWeight: 700 }}>{r.d.condition}</span> : <span className="fm-sub">—</span>}</td>
+                  <td>{CONDITION_GRADES[r.d.condition] ? <span style={{ color: CONDITION_GRADES[r.d.condition].color, fontWeight: 700 }}>{r.d.condition}</span> : <span className="fm-sub">—</span>}</td>
                   <td>{CRITICALITY[r.d.criticality || "normal"]?.label}</td>
                   <td style={{ color: n !== null && n < 0 ? "var(--danger)" : undefined, whiteSpace: "nowrap" }}>{r.d.nextServiceDate ? fmtDate(r.d.nextServiceDate) : "—"}</td>
                   <td>{supName(r.d.supplierId) || "—"}</td>

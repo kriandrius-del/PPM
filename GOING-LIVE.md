@@ -1,4 +1,4 @@
-# Going live with logins — round 31.2
+# Going live with logins — round 31.3
 
 > **Phase 1 was approved on 14 Oct 2026.** Before following this guide for your live app, do the checks deferred from the review (see "Before going live" below) on the review copy, and make sure they pass.
 
@@ -93,7 +93,7 @@ To change someone's role or remove them, use **Team & access**. Removing someone
 | **System administrator** | Everything, including the team and settings | IT or a second FM lead |
 | **FM manager** | All data: operations, assets, suppliers, compliance and money | Facilities manager |
 | **Facilities coordinator** | Jobs (including accepting new ones and checking finished work), maintenance, schedules, suppliers, visitors, safety records, buildings and rooms, and settings other than money. Can't change budgets, POs or invoices. | Helpdesk or coordinator |
-| **Engineer** | Working on the assets that exist: logging visits and inspections, out-of-service and status, notes, run hours and bookings. Also jobs (but not approving quotes, accepting new jobs or signing off the quality check), meter and water readings, checks, incidents, actions, permits, spares, sign-ins and handover notes. Can't add, delete or restructure assets. | In-house engineer |
+| **Engineer** | Working on the assets that exist: logging visits and inspections, out-of-service and status, notes, run hours and bookings. Also the jobs assigned to him (but not approving quotes, accepting new jobs or signing off the quality check), meter and water readings, checks, incidents, actions, permits, spares, sign-ins and handover notes. Can't add, delete or restructure assets. | In-house engineer |
 | **Finance** | Budgets, POs, invoices and savings, and always approves quotes over the limit; records a job's invoice or says none is needed. Can't change maintenance, assets or suppliers. | Finance / accounts |
 | **Senior management** | Nothing (read-only). Home shows every site's health side by side. | Director |
 | **Viewer** | Nothing (read-only) | Anyone who just needs to look |
@@ -110,10 +110,12 @@ Things to know about roles:
 - **Jobs can be on a room or building.** Raise a job → **No particular asset — the room or building itself**, then choose where. The supplier is assigned on the job later, when it's quoted.
 - **Every job has the same stages** (Phase 2): the office (coordinators and up) accepts new jobs from engineers and QR codes, and checks finished work before it's closed; finance or an FM manager records the invoice or says none is needed. The database checks who does each of these.
 - **Needs a job:** failed checks and open safety actions are listed for the office, who raise a job or say none is needed. Failed visit checks no longer raise jobs on their own.
+- **Engineers see the jobs assigned to them** (decision of 2 Dec 2026), and the database enforces it. A job passed to another engineer brings its whole history. A job an engineer reports goes to the office and shows in his list once it's assigned to him.
+- **Small jobs engineers can start:** in Reactive works the owner, an admin or an FM manager chooses the types of job engineers may start before the office accepts them, and a small-job limit. An engineer can start a job straight away if it's one of those types, or if he ticks **Small job — under £X**. Everything else waits for the office, and the office still checks every finished job. Engineers see the limit amount, so they can tell whether a job is under it.
 - **Field mode:** scanning an asset's QR code gives engineers one screen to start a timed visit, log an inspection, report a problem, take a photo or read a meter.
 - **Prices are kept from engineers by the database:** job and visit prices, budgets, purchase orders, invoices, cost lines and savings never reach an engineer's phone. A few prices stored inside other records they need (an asset's planned visit cost and value, supplier rates, spare part prices, project budgets) still do, hidden on screen, until those records get their own tables in later phases.
 - **Each person gets their own version of the app.** Home and the menu change with the role. For example, an engineer gets big Scan / Log / Report buttons, and finance gets the approval queue.
-- **The database decides per list.** An engineer can't change a budget even by calling the database directly. Within a list it can't tell one record from another, so an engineer who may log visits may also edit other visits. Per-record rules come with the move to proper tables (see ROADMAP.md).
+- **The database decides per list, and per record for jobs and visits.** An engineer can't change a budget even by calling the database directly. Jobs and visits have their own tables (round 31.2), so the database checks each job: an engineer gets and changes only the jobs assigned to him. Other lists are still checked as a whole, so an engineer who may log visits may also edit other visits. Per-record rules for the rest come as they move to tables (see ROADMAP.md).
 - **Contractors don't need a login.** Send them their job link: People → Suppliers & contractors → **Send a job link**. They only ever see their own jobs.
 
 ## Before going live — checks deferred from the Phase 1 review

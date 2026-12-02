@@ -84,7 +84,7 @@ export function jobStages(w, ctx = {}) {
   const raiser = w.requestedBy || w.loggedBy;
   s.requested = done(`${fmtDate(w.dateRaised)}${raiser ? ` · ${raiser}` : ""}`);
   // work can start on an urgent job before the office has accepted it: say so, rather than "accepted"
-  s.triage = filled(w.triagedAt) || (triaged && legacy) ? done(w.triagedBy ? `accepted by ${w.triagedBy}` : "accepted") : triaged ? skip("work started before the office accepted it") : todo("the office accepts it");
+  s.triage = filled(w.triagedAt) || (triaged && legacy) ? done(w.triagedBy ? `accepted by ${w.triagedBy}` : "accepted") : triaged ? skip(w.smallJob ? "started as a small job, before the office accepted it" : "work started before the office accepted it") : todo("the office accepts it");
   s.priority = triaged ? done(priorityLabel(w.priority)) : todo(`${priorityLabel(w.priority)} for now`);
   if (qn === false) { s.quoteReq = skip("no quote needed"); s.quoteIn = skip("no quote needed"); }
   else {
